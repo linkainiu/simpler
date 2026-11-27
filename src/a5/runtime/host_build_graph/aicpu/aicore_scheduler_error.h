@@ -230,13 +230,51 @@ inline void log_aicore_mix_proxy(
     );
 }
 
-inline void log_aicore_prepared_error(const SchedulerWorkerContext *context, SchedulerRunControl *run) {
+inline void
+log_aicore_execution_probes(uint64_t base, const SchedulerPreparedLayout &layout, const SchedulerRunControl &run) {
+    const auto *rows = reinterpret_cast<const SchedulerExecutionProbe *>(base + run.execution_probe_offset);
+    const auto *calls = reinterpret_cast<const SchedulerPreparedCall *>(base + layout.calls_offset);
+    const auto *controls = reinterpret_cast<const SchedulerPreparedControl *>(base + layout.controls_offset);
+    uint64_t reported = 0;
+    for (uint64_t index = 0; index < layout.execution_count; ++index) {
+        cache_invalidate_range(&controls[index], sizeof(controls[index].state));
+        rmb();
+        const auto state = __atomic_load_n(&controls[index].state, __ATOMIC_ACQUIRE);
+        const auto worker = scheduler_prepared_owner(state);
+        if (worker >= run.active_worker_count || (state & SCHEDULER_PREPARED_MIX_OWNED) != 0) continue;
+        const auto &call = calls[index];
+        cache_invalidate_range(&call, offsetof(SchedulerPreparedCall, args));
+        rmb();
+        if (call.run_epoch != layout.run_epoch || call.execution_index != index || call.subtask_slot != 1 ||
+            (worker != run.execution_probe_worker && call.block_idx >= 2))
+            continue;
+        const auto &row = rows[index];
+        cache_invalidate_range(&row, sizeof(row));
+        rmb();
+        const auto pre = __atomic_load_n(&row.before_call, __ATOMIC_ACQUIRE);
+        const auto post = __atomic_load_n(&row.after_call, __ATOMIC_ACQUIRE);
+        const auto complete = __atomic_load_n(&row.after_contribution, __ATOMIC_ACQUIRE);
+        LOG_WARN(
+            "A6 execution probe epoch=%" PRIu64 " index=%" PRIu64 " task=%" PRId64 " block=%u worker=%u "
+            "pre=%" PRIu64 " post=%" PRIu64 " complete=%" PRIu64,
+            call.run_epoch, index, call.task_ref, call.block_idx, worker, pre, post, complete
+        );
+        ++reported;
+    }
+    LOG_WARN(
+        "A6 execution probe snapshot epoch=%" PRIu64 " target=%" PRIu64 " rows=%" PRIu64, layout.run_epoch,
+        run.execution_probe_worker, reported
+    );
+}
+
+inline void
+log_aicore_prepared_snapshot(const SchedulerWorkerContext *context, SchedulerRunControl *run, bool probe_only = false) {
     if (context == nullptr || run == nullptr) return;
     const auto *error_begin = reinterpret_cast<const uint8_t *>(run) + offsetof(SchedulerRunControl, error_claimed);
     cache_invalidate_range(
         error_begin, offsetof(SchedulerRunControl, worker_errors) - offsetof(SchedulerRunControl, error_claimed)
     );
-    if (__atomic_load_n(&run->scheduler_error, __ATOMIC_ACQUIRE) == 0) return;
+    if (!probe_only && __atomic_load_n(&run->scheduler_error, __ATOMIC_ACQUIRE) == 0) return;
     const uint64_t base = context->scheduler_state_base_address;
     const uint64_t bytes = context->scheduler_state_bytes;
     const auto region_valid = [bytes](uint64_t offset, uint64_t count, uint64_t stride, uint64_t alignment) {
@@ -254,12 +292,13 @@ inline void log_aicore_prepared_error(const SchedulerWorkerContext *context, Sch
     cache_invalidate_range(shared_layout, sizeof(*shared_layout));
     rmb();
     const auto layout = *shared_layout;
-    LOG_ERROR(
-        "A5 HBG prepared failure: layout_epoch=%" PRIu64 " error_epoch=%" PRIu64 " task=%" PRIu64 " block=%" PRIu64
-        " worker=%" PRIu64 " physical_lane=%" PRIu32,
-        layout.run_epoch, run->error_run_epoch, run->error_task_ref, run->error_block_idx, run->error_worker_index,
-        run->error_cluster_lane
-    );
+    if (!probe_only)
+        LOG_ERROR(
+            "A5 HBG prepared failure: layout_epoch=%" PRIu64 " error_epoch=%" PRIu64 " task=%" PRIu64 " block=%" PRIu64
+            " worker=%" PRIu64 " physical_lane=%" PRIu32,
+            layout.run_epoch, run->error_run_epoch, run->error_task_ref, run->error_block_idx, run->error_worker_index,
+            run->error_cluster_lane
+        );
     if (layout.task_controls_offset != context->task_controls_offset ||
         !region_valid(
             layout.task_controls_offset, layout.task_count, sizeof(SchedulerTaskControl), alignof(SchedulerTaskControl)
@@ -281,6 +320,19 @@ inline void log_aicore_prepared_error(const SchedulerWorkerContext *context, Sch
         LOG_ERROR("A5 HBG prepared snapshot: invalid execution storage range");
         return;
     }
+    cache_invalidate_range(&run->execution_probe_offset, sizeof(run->execution_probe_offset));
+    rmb();
+    if (run->execution_probe_offset != 0) {
+        if (region_valid(
+                run->execution_probe_offset, layout.execution_count, sizeof(SchedulerExecutionProbe),
+                alignof(SchedulerExecutionProbe)
+            )) {
+            log_aicore_execution_probes(base, layout, *run);
+        } else {
+            LOG_ERROR("A6 execution probe: invalid GM region");
+        }
+    }
+    if (probe_only) return;
     const uint64_t workers = run->active_worker_count;
     if (workers <= SCHEDULER_WORKER_CAPACITY &&
         region_valid(

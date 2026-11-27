@@ -2133,8 +2133,7 @@ int DeviceRunnerBase::initialize_program_device() {
         LOG_INFO("DeviceRunner: device=%d set, streams created", device_id_);
     }
 
-    // Latch the AICore stream's block_dim ceiling. resolve_block_dim() is then
-    // pure arithmetic and can run before any per-run stream work.
+    // Latch the AICore stream's block_dim ceiling before per-run stream work.
     if (max_block_dim_ == 0) {
         max_block_dim_ = query_max_block_dim(stream_aicore_, &max_cube_cores_, &max_vector_cores_);
         LOG_INFO(
@@ -2176,8 +2175,7 @@ int DeviceRunnerBase::init_kernel_context(int device_id) {
     rtStream_t control_stream = static_cast<rtStream_t>(kernel_exec_state_.hidden_stream(KernelStreamKind::Aicpu));
     rtStream_t aicore_stream = static_cast<rtStream_t>(kernel_exec_state_.hidden_stream(KernelStreamKind::Aicore));
 
-    // Same latch as the program path: resolve_block_dim() is pure arithmetic
-    // once this holds.
+    // Use the same cached stream ceiling as the program path.
     if (max_block_dim_ == 0) {
         max_block_dim_ = query_max_block_dim(aicore_stream, &max_cube_cores_, &max_vector_cores_);
         LOG_INFO(
@@ -4132,6 +4130,19 @@ int DeviceRunnerBase::resolve_block_dim() {
         );
         return -1;
     }
+#if defined(SIMPLER_PLATFORM_A6)
+    if (const char *value = std::getenv("SIMPLER_A6_BLOCK_DIM")) {
+        char *end = nullptr;
+        const long requested = std::strtol(value, &end, 10);
+        if (end == value || *end != '\0' || requested < 1 || requested > max_block_dim_) {
+            LOG_ERROR("SIMPLER_A6_BLOCK_DIM=%s must be an integer in [1, %d]", value, max_block_dim_);
+            return -1;
+        }
+        const auto block_dim = static_cast<int>(requested);
+        LOG_TIMING("block_dim resolved to %d (cube=%u, vector=%u)", block_dim, max_cube_cores_, max_vector_cores_);
+        return block_dim;
+    }
+#endif
     LOG_INFO("block_dim resolved to %d (cube=%u, vector=%u)", max_block_dim_, max_cube_cores_, max_vector_cores_);
     return max_block_dim_;
 }

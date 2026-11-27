@@ -10,6 +10,8 @@
  */
 
 #include "aicore_lifecycle.h"
+#include "aicpu_lifecycle_detail.h"
+#include "aicpu/platform_aicpu_affinity.h"
 #include "profiling_config.h"
 #include "aicore_scheduler_error.h"
 #include "aicore_scheduler_state.h"
@@ -119,6 +121,7 @@ int32_t AicoreLifecycle::pre_handshake_init(Runtime *runtime, int32_t aicpu_thre
         dump_args_init(aicpu_thread_num, static_cast<DumpArgsLevel>(runtime->dev.dump_args_level));
     }
     if (chip_swimlane_enabled) {
+        AicpuLifecycleDetailScope detail(runtime, 0, AicpuLifecycleDetailKind::SwimlaneInit);
         chip_swimlane_aicpu_init(core_count_, static_cast<ChipSwimlaneLevel>(runtime->dev.chip_swimlane_level));
     }
     return 0;
@@ -345,8 +348,9 @@ int32_t AicoreLifecycle::post_handshake_init(Runtime *runtime) {
         }
         cluster_workers[cluster][lane] = worker;
     }
-    static_assert(PLATFORM_CORES_PER_BLOCKDIM == 3, "Scheduler selection assumes one AIC and two AIV lanes");
-    static_assert(PLATFORM_AIV_CORES_PER_BLOCKDIM == 2, "Scheduler selection assumes two AIV lanes per cluster");
+    static_assert(PLATFORM_AIC_CORES_PER_BLOCKDIM == 1);
+    static_assert(PLATFORM_AIV_CORES_PER_BLOCKDIM == 1 || PLATFORM_AIV_CORES_PER_BLOCKDIM == 2);
+    static_assert(PLATFORM_CORES_PER_BLOCKDIM == 1 + PLATFORM_AIV_CORES_PER_BLOCKDIM);
     for (int32_t cluster = 0; cluster < aic_count; ++cluster) {
         for (int32_t lane = 0; lane < PLATFORM_CORES_PER_BLOCKDIM; ++lane) {
             if (cluster_workers[cluster][lane] < 0) {
@@ -476,7 +480,7 @@ int32_t AicoreLifecycle::wait_bootstrap_complete(Runtime *runtime) {
                 // Error details are published before the error marker.
                 rmb();
                 log_aicore_scheduler_error_identity(run_control, "bootstrap");
-                log_aicore_prepared_error(context, run_control);
+                log_aicore_prepared_snapshot(context, run_control);
                 LOG_ERROR(
                     "A5 HBG AICore scheduler: bootstrap failed at task=%" PRIu64 " status=%" PRIu64 " core=%" PRIu64
                     " type=%" PRIu64 " site=%" PRIu64 " workers=%" PRIu64 " dispatch_arrived=%" PRIu64
@@ -816,7 +820,12 @@ bool AicoreLifecycle::settle_run_diagnostics(Runtime *runtime, bool graph_comple
         }
     }
 #if SIMPLER_DFX
-    if (is_chip_swimlane_enabled()) collect_run_swimlane_records(runtime);
+    if (is_chip_swimlane_enabled()) {
+        AicpuLifecycleDetailScope detail(
+            runtime, platform_aicpu_affinity_thread_idx(), AicpuLifecycleDetailKind::SwimlaneCollect
+        );
+        collect_run_swimlane_records(runtime);
+    }
 #endif
     if (!is_pmu_enabled()) return true;
     if (!pmu_initialized_) return false;

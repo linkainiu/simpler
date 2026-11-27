@@ -110,7 +110,7 @@ template <bool RecordProtocol = true>
 static inline __aicore__ SchedulerSubtaskFinishResult scheduler_publish_fanout(
     const SchedulerGraphAccess &graph, __gm__ void *base, SchedulerLocalState *local, __gm__ SchedulerRunControl *run,
     const SchedulerLocalSlotState &completed, uint32_t pending_slot, uint64_t *completed_gate = nullptr,
-    bool sealed_empty = false
+    bool sealed_empty = false, __gm__ SchedulerExecutionProbe *probe = nullptr
 ) {
     SchedulerScalarScope scope(local, SchedPhaseKind::ScalarSubtaskContribute, completed.task_ref);
     if (scheduler_read_worker_error(run, local->worker_id()) != 0) return SchedulerSubtaskFinishResult::ERROR;
@@ -146,6 +146,8 @@ static inline __aicore__ SchedulerSubtaskFinishResult scheduler_publish_fanout(
         );
         return result;
     }
+    if (__builtin_expect(probe != nullptr, false))
+        scheduler_publish_signal(probe->after_contribution, uint64_t{local->worker_id()} + 1);
     if (result != SchedulerSubtaskFinishResult::TASK_LAST) return result;
     scheduler_publish_task_done(base, local, completed.task_ref);
     if constexpr (RecordProtocol)
@@ -158,7 +160,8 @@ static inline __aicore__ SchedulerSubtaskFinishResult scheduler_publish_fanout(
 template <bool RecordProtocol = true, bool PublishCompletion = true, bool WithProfiling = true>
 static inline __aicore__ bool scheduler_complete_lane_execution(
     const SchedulerGraphAccess &graph, __gm__ void *scheduler_state_base, SchedulerLocalState *scheduler,
-    __gm__ SchedulerRunControl *run_control, uint32_t pending_slot, uint64_t profiling_level, bool sealed_empty = false
+    __gm__ SchedulerRunControl *run_control, uint32_t pending_slot, uint64_t profiling_level, bool sealed_empty = false,
+    __gm__ SchedulerExecutionProbe *probe = nullptr
 ) {
     auto *local_slot = &scheduler->execution_at(pending_slot);
     const int64_t task_ref = local_slot->task_ref;
@@ -187,7 +190,7 @@ static inline __aicore__ bool scheduler_complete_lane_execution(
             scheduler_protocol_execution_consumed(scheduler_state_base, scheduler, pending_slot, completed_slot);
         contribution = scheduler_publish_fanout<RecordProtocol>(
             graph, scheduler_state_base, scheduler, run_control, completed_slot, pending_slot, &completed_gate,
-            sealed_empty
+            sealed_empty, probe
         );
         retirement_inferred = contribution == SchedulerSubtaskFinishResult::TASK_LAST ||
                               contribution == SchedulerSubtaskFinishResult::TASK_LAST_DEFERRED;
@@ -225,7 +228,7 @@ static inline __aicore__ bool scheduler_complete_lane_execution(
             if (!contribution_retires)
                 contribution = scheduler_publish_fanout<RecordProtocol>(
                     graph, scheduler_state_base, scheduler, run_control, completed_slot, pending_slot, &completed_gate,
-                    sealed_empty
+                    sealed_empty, probe
                 );
             completion_ok = contribution != SchedulerSubtaskFinishResult::ERROR;
             // A fixed owner cannot take another block of this task. The last ticket also closes supply.

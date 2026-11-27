@@ -701,6 +701,29 @@ TEST(HbgCompletionPacking, GroupCreditsLeaveDeferredDebtForTheUniqueFinish) {
     }
 }
 
+TEST(HbgCompletionPacking, ExecutionProbeRecordsOnlyAcceptedContributions) {
+    scheduler_test::FixtureStorage storage(1);
+    scheduler_test::GraphBuffer graph(1);
+    auto *base = storage.scheduler_state->base();
+    auto *local = storage.local_context(&storage.contexts[1]);
+    scheduler_task_control_at(base, local, 0)->completion_state = scheduler_completion_initial_state(2);
+    SchedulerExecutionProbe rows[3]{};
+    SchedulerLocalSlotState slot{};
+    slot.task_ref = 0;
+    slot.subtask_slot = 1;
+    auto contribute = [&](uint32_t block, SchedulerExecutionProbe &row) {
+        slot.block_idx = block;
+        return scheduler_publish_fanout<false>(graph.graph(), base, local, storage.run_control, slot, 0, nullptr, &row);
+    };
+    EXPECT_EQ(contribute(0, rows[0]), SchedulerSubtaskFinishResult::PARTIAL);
+    EXPECT_EQ(rows[0].after_contribution, local->worker_id() + 1);
+    EXPECT_EQ(rows[1].after_contribution, 0u);
+    EXPECT_EQ(contribute(1, rows[1]), SchedulerSubtaskFinishResult::TASK_LAST);
+    EXPECT_EQ(rows[1].after_contribution, local->worker_id() + 1);
+    EXPECT_EQ(contribute(1, rows[2]), SchedulerSubtaskFinishResult::ERROR);
+    EXPECT_EQ(rows[2].after_contribution, 0u);
+}
+
 TEST(HbgCompletionPacking, MaximumSupportedShapesIgnoreUnrelatedAsyncActivityUntilTheUniqueLastReturn) {
     for (const auto mask : {LaneMask::aic(), LaneMask::aiv0(), LaneMask::all()}) {
         const auto blocks = static_cast<uint16_t>(INT16_MAX / mask.count());

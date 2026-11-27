@@ -19,10 +19,10 @@
  * (`chip_swimlane_records.json` / `args_dump/` / `pmu.csv` / `deps.json` /
  * `scope_stats/scope_stats.jsonl`).
  *
- * There is no block_dim knob: a run always takes the whole device. Onboard that
- * is every cluster the AICore stream reports (aclrtGetStreamResLimit, capped by
- * PLATFORM_MAX_BLOCKDIM); sim takes SIM_AUTO_BLOCKDIM, deliberately narrower
- * than the modelled chip because sim runs one OS thread per AICore.
+ * Onboard defaults to every cluster the AICore stream reports
+ * (aclrtGetStreamResLimit, capped by PLATFORM_MAX_BLOCKDIM). A6 onboard accepts
+ * a narrower launch width through SIMPLER_A6_BLOCK_DIM. Sim takes SIM_AUTO_BLOCKDIM,
+ * deliberately narrower than the modelled chip because sim runs one OS thread per AICore.
  * DeviceRunner::prepare_launch_shape() resolves the width before the graph is
  * built, and orchestration reads it back via rt_available_cluster_count().
  *

@@ -20,6 +20,12 @@
 namespace simpler::ccu {
 namespace {
 
+#if !defined(SIMPLER_PLATFORM_A6) || defined(SIMPLER_SDK_HAS_CCU_CASC_COUNTER)
+constexpr size_t SDK_RESOURCE_TYPE_COUNT = HcommDomainRegistrationSdk::kResourceTypeCount;
+#else
+constexpr size_t SDK_RESOURCE_TYPE_COUNT = HCOMM_CCU_RES_TYPE_INSTRUCTION + 1;
+#endif
+
 struct ReadyDefinition {
     SimplerCcuNativeKernelEntry entry;
     const SimplerCcuRegistrationBinding *binding;
@@ -60,7 +66,7 @@ int HcommDomainRegistrationSdk::query_resources(
     };
     const void *ready_arguments[]{&definition};
     rc = HcommCcuKernelQueryResReq(reinterpret_cast<const void *>(ready_definition), ready_arguments, 1, descriptor);
-    for (size_t i = 0; rc == CCU_SUCCESS && i < required_resources_.size(); ++i) {
+    for (size_t i = 0; rc == CCU_SUCCESS && i < SDK_RESOURCE_TYPE_COUNT; ++i) {
         uint32_t count{};
         rc = HcommCcuInsResDescQueryNum(descriptor, static_cast<HcommCcuResType>(i), &count);
         if (rc == CCU_SUCCESS) {
@@ -85,13 +91,15 @@ int HcommDomainRegistrationSdk::validate_capacity() {
 
     rc = HcommCcuInsQueryResDesc(instance_handle_, instance_descriptor);
     if (rc == CCU_SUCCESS) rc = HcommCcuQueryRemainResDesc(remaining_descriptor);
-    for (size_t i = 0; rc == CCU_SUCCESS && i < required_resources_.size(); ++i) {
+    for (size_t i = 0; rc == CCU_SUCCESS && i < SDK_RESOURCE_TYPE_COUNT; ++i) {
         const auto type = static_cast<HcommCcuResType>(i);
         // Instance descriptors report resources already reserved by the instance. Instructions are the exception:
         // HCOMM allocates them while registering a kernel, so their instance count is zero before registration. Check
         // the device's remaining consecutive instruction space instead. Cascading counters are also absent from the
         // instance descriptor in the current SDK; registration remains the authoritative capacity check for them.
+#if !defined(SIMPLER_PLATFORM_A6) || defined(SIMPLER_SDK_HAS_CCU_CASC_COUNTER)
         if (type == HCOMM_CCU_RES_TYPE_CASC_CNT) continue;
+#endif
         const auto descriptor = type == HCOMM_CCU_RES_TYPE_INSTRUCTION ? remaining_descriptor : instance_descriptor;
         uint32_t available{};
         rc = HcommCcuInsResDescQueryNum(descriptor, type, &available);

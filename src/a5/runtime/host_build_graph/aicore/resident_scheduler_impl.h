@@ -390,7 +390,7 @@ __aicore__ bool bootstrap_ready_graph(
     );
     if (fill_failed) return false;
 
-    // AIC and AIV1 set their own DONE bits after the first fill. AIV0 waits for both before counting the cluster.
+    // AIV0 counts the cluster after every other lane has set its DONE bit.
     scheduler_cache_barrier();
     if (scheduler_read_worker_error(run_control, scheduler->worker_id()) != 0) return false;
     if (!scheduler->is_mix_coordinator()) {
@@ -498,6 +498,15 @@ __aicore__ bool run_ready_dispatch_loop(
     auto *bindings = prepared != nullptr ? scheduler_execution_binding_at(scheduler_state_base, prepared, 0) : nullptr;
     const bool phase_timing_enabled =
         kSchedulerScalarInstrumentation && scheduler_phase_timing_enabled(profiling_level);
+    __gm__ SchedulerExecutionProbe *probe_rows = nullptr;
+    bool probe_worker = false;
+    if constexpr (ScheduleTiming && PLATFORM_AIV_CORES_PER_BLOCKDIM == 1) {
+        if (cluster_lane != 0 && run_control->execution_probe_offset != 0) {
+            probe_rows =
+                scheduler_state_at<SchedulerExecutionProbe>(scheduler_state_base, run_control->execution_probe_offset);
+            probe_worker = context->worker_id() == run_control->execution_probe_worker;
+        }
+    }
     const uint64_t worker_count = context->config.runtime_worker_count;
     if (worker_count == 0) return false;
     if (cluster_lane >= PLATFORM_CORES_PER_BLOCKDIM) return false;
@@ -681,11 +690,19 @@ __aicore__ bool run_ready_dispatch_loop(
             }
             if (phase_timing_enabled) ++context->profiling->scalar.depth;
             if (__builtin_expect(pmu_reg_base != 0, false)) pmu_aicore_begin();
+            __gm__ SchedulerExecutionProbe *probe = nullptr;
+            if (__builtin_expect(probe_rows != nullptr, false) && !local_slot->cluster_mix && function_address != 0 &&
+                (probe_worker || local_slot->block_idx < 2)) {
+                probe = &probe_rows[local_slot->prepared.execution_index];
+                scheduler_publish_signal(probe->before_call, uint64_t{context->worker_id()} + 1);
+            }
             if (record_protocol && scheduler_protocol_enabled(context))
                 scheduler_execute_protocol_task(
                     scheduler_state_base, context, slot_index, function_address, call->args, binding->local_context
                 );
             else execute_task(function_address, call->args);
+            if (__builtin_expect(probe != nullptr, false))
+                scheduler_publish_signal(probe->after_call, uint64_t{context->worker_id()} + 1);
             if (__builtin_expect(pmu_reg_base != 0, false)) {
                 pmu_aicore_end();
                 // PMU records use the logical subtask slot. MIX fixes each subtask to its
@@ -770,10 +787,12 @@ __aicore__ bool run_ready_dispatch_loop(
             const bool completion_ok =
                 record_protocol && scheduler_protocol_enabled(context) ?
                     scheduler_complete_lane_execution<true>(
-                        graph, scheduler_state_base, context, run_control, slot_index, profiling_level, sealed_empty
+                        graph, scheduler_state_base, context, run_control, slot_index, profiling_level, sealed_empty,
+                        probe
                     ) :
                     scheduler_complete_lane_execution<false, true, WithProfiling>(
-                        graph, scheduler_state_base, context, run_control, slot_index, profiling_level, sealed_empty
+                        graph, scheduler_state_base, context, run_control, slot_index, profiling_level, sealed_empty,
+                        probe
                     );
             scalar_completions.close();
             if (!completion_ok) return false;
